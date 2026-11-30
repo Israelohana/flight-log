@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTransition } from "react";
-import { BookOpen, Flag, Gauge, RefreshCw, NotebookPen } from "lucide-react";
+import { BookOpen, Flag, Gauge, RefreshCw, NotebookPen, Rocket } from "lucide-react";
 import { refreshSheet } from "@/app/actions";
 import type { SourceState } from "@/lib/types";
 import { cn } from "./ui";
@@ -13,6 +13,7 @@ const NAV = [
   { href: "/log", label: "יומן הטיסה", code: "FLIGHT LOG", icon: BookOpen },
   { href: "/destinations", label: "יעדים", code: "DESTINATIONS", icon: Flag },
   { href: "/debrief", label: "תחקיר שבועי", code: "DEBRIEF", icon: NotebookPen },
+  { href: "/flagship", label: "פרויקט הדגל", code: "FLAGSHIP PROJECT", icon: Rocket, emoji: "🚀" },
 ];
 
 function Logo() {
@@ -83,7 +84,7 @@ export function Shell({ source, children }: { source: SourceState; children: Rea
       <header className="sticky top-0 z-30 border-b border-white/[.06] bg-space/70 backdrop-blur-xl">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
           <Logo />
-          <nav className="hidden items-center gap-1 rounded-full border border-line bg-night-2/60 p-1 md:flex" aria-label="ניווט ראשי">
+          <nav className="hidden items-center gap-1 rounded-full border border-line bg-night-2/60 p-1 lg:flex" aria-label="ניווט ראשי">
             {NAV.map((n) => (
               <Link
                 key={n.href}
@@ -93,6 +94,7 @@ export function Shell({ source, children }: { source: SourceState; children: Rea
                   active(n.href) ? "bg-signal text-white shadow-[0_6px_20px_-6px_rgba(255,107,44,.7)]" : "text-ink-2 hover:bg-white/5 hover:text-ink",
                 )}
               >
+                {"emoji" in n && <span className="me-1" aria-hidden>{n.emoji}</span>}
                 {n.label}
               </Link>
             ))}
@@ -101,11 +103,11 @@ export function Shell({ source, children }: { source: SourceState; children: Rea
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 pb-32 pt-6 sm:px-6 md:pb-20">{children}</main>
+      <main className="mx-auto max-w-6xl px-4 pb-32 pt-6 sm:px-6 lg:pb-20">{children}</main>
 
       {/* Mobile tab bar */}
       <nav
-        className="fixed inset-x-3 bottom-3 z-30 grid grid-cols-4 rounded-2xl border border-white/10 bg-night-2/90 p-1.5 shadow-[0_20px_50px_-10px_rgba(0,0,0,.9)] backdrop-blur-xl md:hidden"
+        className="fixed inset-x-3 bottom-3 z-30 grid grid-cols-5 rounded-2xl border border-white/10 bg-night-2/90 p-1.5 shadow-[0_20px_50px_-10px_rgba(0,0,0,.9)] backdrop-blur-xl lg:hidden"
         style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}
         aria-label="ניווט ראשי"
       >
@@ -117,7 +119,7 @@ export function Shell({ source, children }: { source: SourceState; children: Rea
               key={n.href}
               href={n.href}
               className={cn(
-                "flex flex-col items-center gap-1 rounded-xl py-2 text-[11px] transition",
+                "flex flex-col items-center gap-1 rounded-xl py-2 text-[10.5px] leading-tight transition",
                 on ? "bg-signal/15 text-white" : "text-ink-3",
               )}
             >
