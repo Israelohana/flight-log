@@ -1,6 +1,4 @@
-import "server-only";
-import { readdir } from "node:fs/promises";
-import path from "node:path";
+import files from "./screens.generated.json";
 
 export type Screen = { src: string; title: string };
 
@@ -17,16 +15,10 @@ const TITLES: Record<string, string> = {
 /**
  * Real RIDY screenshots from public/ridy. To add one, drop the file there
  * (e.g. "7-chat.webp"); the number in front sets its place in the gallery.
+ * The list is written at build time by scripts/list-screens.mjs.
  */
 export async function listScreens(): Promise<Screen[]> {
-  let files: string[];
-  try {
-    files = await readdir(path.join(process.cwd(), "public", "ridy"));
-  } catch {
-    return [];
-  }
-  return files
-    .filter((f) => /\.(webp|png|jpe?g|avif)$/i.test(f))
+  return (files as string[])
     .map((f) => {
       const base = f.replace(/\.[^.]+$/, "");
       const order = Number(base.match(/^(\d+)/)?.[1] ?? 999);

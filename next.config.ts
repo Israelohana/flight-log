@@ -1,7 +1,3 @@
 import type { NextConfig } from "next";
-const nextConfig: NextConfig = {
-  reactStrictMode: true,
-  // the flagship page lists the RIDY screenshots in public/ridy at request time
-  outputFileTracingIncludes: { "/flagship": ["./public/ridy/**/*"] },
-};
+const nextConfig: NextConfig = { reactStrictMode: true };
 export default nextConfig;
