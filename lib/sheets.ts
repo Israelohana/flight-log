@@ -4,13 +4,19 @@ import { GOAL_SPEC, LOG_SPEC, mapHeaders, norm } from "./normalize";
 
 const API = "https://sheets.googleapis.com/v4/spreadsheets";
 
-export type TabKey = "log" | "goals" | "debrief";
+export type TabKey = "log" | "goals" | "debrief" | "flagship" | "roadmap" | "decisions";
+
+export const TAB_KEYS: TabKey[] = ["log", "goals", "debrief", "flagship", "roadmap", "decisions"];
 
 /** Tabs are matched by keyword, so renaming "✈️ יומן הטיסה" to "יומן טיסה" keeps working. */
 const TAB_KEYWORDS: Record<TabKey, string[]> = {
   log: ["יומן", "log", "משימות"],
   goals: ["מטרות", "goals", "יעדים"],
   debrief: ["סיכום", "שבועי", "debrief", "weekly"],
+  // Flagship project tabs (read-only for now)
+  flagship: ["flagship", "פרויקט הדגל"],
+  roadmap: ["product roadmap", "roadmap", "מפת דרכים"],
+  decisions: ["product decisions", "decisions", "החלטות"],
 };
 
 /**
@@ -122,15 +128,17 @@ export async function resolveTabs(): Promise<Record<TabKey, string | null> & { a
   const all = meta.sheets.map((s) => s.properties.title);
   const pick = (key: TabKey) =>
     all.find((t) => TAB_KEYWORDS[key].some((k) => norm(t).includes(norm(k)))) ?? null;
-  return { log: pick("log"), goals: pick("goals"), debrief: pick("debrief"), all };
+  const out = { all } as Record<TabKey, string | null> & { all: string[] };
+  TAB_KEYS.forEach((k) => (out[k] = pick(k)));
+  return out;
 }
 
 const quote = (title: string) => `'${title.replace(/'/g, "''")}'`;
 
-export async function readTabs(): Promise<{ tabs: string[]; values: Record<TabKey, string[][]> }> {
+export async function readTabs(): Promise<{ tabs: string[]; found: TabKey[]; values: Record<TabKey, string[][]> }> {
   const tabs = await resolveTabs();
-  const keys = (["log", "goals", "debrief"] as TabKey[]).filter((k) => tabs[k]);
-  const values: Record<TabKey, string[][]> = { log: [], goals: [], debrief: [] };
+  const keys = TAB_KEYS.filter((k) => tabs[k]);
+  const values = Object.fromEntries(TAB_KEYS.map((k) => [k, [] as string[][]])) as Record<TabKey, string[][]>;
   if (keys.length) {
     const ranges = keys.map((k) => `ranges=${encodeURIComponent(quote(tabs[k]!))}`).join("&");
     const res = await call<{ valueRanges: { values?: string[][] }[] }>(
@@ -138,7 +146,7 @@ export async function readTabs(): Promise<{ tabs: string[]; values: Record<TabKe
     );
     keys.forEach((k, i) => (values[k] = res.valueRanges[i]?.values ?? []));
   }
-  return { tabs: keys.map((k) => tabs[k]!), values };
+  return { tabs: keys.map((k) => tabs[k]!), found: keys, values };
 }
 
 export function writesEnabled() {

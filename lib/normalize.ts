@@ -1,4 +1,4 @@
-import type { Debrief, Extra, Goal, LogEntry, Milestone, StatusTone } from "./types";
+import type { Debrief, Decision, Extra, Goal, LogEntry, Milestone, Origin, Priority, Project, RoadmapItem, StatusTone } from "./types";
 
 /** Strip emoji, punctuation and spacing so headers like "✈️ מה עבד?" match "מה עבד". */
 export function norm(s: string): string {
@@ -288,4 +288,142 @@ export function splitTools(tool: string): string[] {
     .split(/[,/+|]|\s&\s|\sו(?=[A-Za-z])/)
     .map((t) => t.trim())
     .filter(Boolean);
+}
+
+/* ───────── Flagship project ───────── */
+
+/**
+ * In right-to-left text a range like "3–4" or "1–5" is shown reversed ("4–3").
+ * Wrapping it in a left-to-right isolate keeps the order as written.
+ */
+const RANGE = /\d+(?:[.,]\d+)*\s*[–—-]\s*\d+(?:[./]\d+)*/g;
+export function ltrRanges(s: string): string {
+  return s.replace(RANGE, (m) => `\u2066${m}\u2069`);
+}
+
+const PROJECT_KEYS: Record<string, keyof Omit<Project, "tone" | "extras">> = {
+  project_name: "name",
+  name: "name",
+  tagline: "tagline",
+  vision: "vision",
+  problem: "problem",
+  hmw: "hmw",
+  audience: "audience",
+  status: "status",
+  stack: "stack",
+  goal: "goal",
+  north_star: "northStar",
+  northstar: "northStar",
+  validation: "validation",
+  updated_at: "updatedAt",
+  updated: "updatedAt",
+};
+
+/** Key / Value tab: column A is the key, column B the value. Unknown keys are kept as extras. */
+export function toProject(rows: string[][]): Project | null {
+  const project: Project = {
+    name: "", tagline: "", vision: "", problem: "", hmw: "", audience: "", status: "", tone: "unknown",
+    stack: "", goal: "", northStar: "", validation: "", updatedAt: "", extras: [],
+  };
+  let any = false;
+  for (const row of rows) {
+    const rawKey = (row[0] ?? "").toString().trim();
+    const value = (row[1] ?? "").toString().trim();
+    const key = rawKey.toLowerCase().replace(/[\s-]+/g, "_");
+    if (!rawKey || /^(מפתח|key)$/i.test(rawKey)) continue;
+    const field = PROJECT_KEYS[key];
+    if (field) {
+      project[field] = field === "status" ? value : ltrRanges(value);
+      if (value) any = true;
+    } else if (value) {
+      project.extras.push({ label: rawKey, value: ltrRanges(value) });
+      any = true;
+    }
+  }
+  project.tone = toneOf(project.status);
+  return any ? project : null;
+}
+
+const ROADMAP_SPEC = {
+  id: ["id", "מזהה"],
+  stage: ["שלב", "stage", "phase", "אבן דרך"],
+  status: ["סטטוס", "status", "מצב"],
+  course: ["קשר לקורס", "course"],
+  note: ["תוצר / הערה", "תוצר", "הערה", "note"],
+  priority: ["עדיפות", "priority"],
+};
+
+export function priorityOf(raw: string): Priority {
+  const s = norm(raw);
+  if (!s) return "none";
+  if (/(גבוה|high|דחוף|קריטי|urgent|critical)/.test(s)) return "high";
+  if (/(בינוני|medium|mid)/.test(s)) return "medium";
+  if (/(נמוך|low)/.test(s)) return "low";
+  return "none";
+}
+
+export function toRoadmap(rows: string[][]): RoadmapItem[] {
+  const { headers, body } = splitTable(rows);
+  if (!headers.length) return [];
+  const { map, used } = mapHeaders(headers, ROADMAP_SPEC);
+  return body.map(({ row, n }) => {
+    const status = cell(row, map.status);
+    const priority = cell(row, map.priority);
+    return {
+      id: cell(row, map.id) || `row-${n}`,
+      row: n,
+      stage: cell(row, map.stage) || `שלב ${n}`,
+      status,
+      tone: toneOf(status),
+      course: ltrRanges(cell(row, map.course)),
+      note: ltrRanges(cell(row, map.note)),
+      priority,
+      priorityLevel: priorityOf(priority),
+      extras: extras(headers, row, used),
+    } satisfies RoadmapItem;
+  });
+}
+
+const DECISION_SPEC = {
+  id: ["id", "מזהה"],
+  date: ["תאריך", "date"],
+  type: ["סוג", "type"],
+  title: ["כותרת", "title"],
+  content: ["תוכן", "content", "פירוט"],
+  source: ["מקור / קשר לקורס", "מקור", "source"],
+};
+
+/**
+ * Reads who a record came from out of its source cell, e.g. "Crazy 8s — המשתמש" → user + course.
+ * Several can apply; nothing matched means the page shows only the raw source text.
+ */
+export function originsOf(source: string, type = ""): Origin[] {
+  const s = source.toLowerCase();
+  const out: Origin[] = [];
+  if (/(משתמש|אישור|אושר|מאושר|ביוזמת|\buser\b)/.test(s)) out.push("user");
+  if (/(\bai\b|chat\s*gpt|gpt|claude|gemini|בינה מלאכותית)/.test(s)) out.push("ai");
+  if (/(קורס|מפגש|crazy\s*8|scamper|combine|adapt|eliminate|flip|hmw|impact|methodolog|course)/.test(s) || /^course$/i.test(type.trim()))
+    out.push("course");
+  return out;
+}
+
+export function toDecisions(rows: string[][]): Decision[] {
+  const { headers, body } = splitTable(rows);
+  if (!headers.length) return [];
+  const { map, used } = mapHeaders(headers, DECISION_SPEC);
+  return body.map(({ row, n }) => {
+    const source = cell(row, map.source);
+    const type = cell(row, map.type);
+    return {
+      id: cell(row, map.id) || `row-${n}`,
+      row: n,
+      date: cell(row, map.date),
+      type,
+      title: ltrRanges(cell(row, map.title) || cell(row, map.content).slice(0, 60) || `רשומה ${n}`),
+      content: ltrRanges(cell(row, map.content)),
+      source: ltrRanges(source),
+      origins: originsOf(source, type),
+      extras: extras(headers, row, used),
+    } satisfies Decision;
+  });
 }

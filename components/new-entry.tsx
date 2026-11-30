@@ -262,7 +262,7 @@ export function NewEntryButton({
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 20 }}
-            className="fixed inset-x-0 bottom-24 z-50 mx-auto flex w-fit items-center gap-2 rounded-full border border-mint/30 bg-night-2 px-4 py-2.5 text-[14px] text-ink shadow-2xl md:bottom-8"
+            className="fixed inset-x-0 bottom-24 z-50 mx-auto flex w-fit items-center gap-2 rounded-full border border-mint/30 bg-night-2 px-4 py-2.5 text-[14px] text-ink shadow-2xl lg:bottom-8"
             role="status"
           >
             <span className="grid size-5 place-items-center rounded-full bg-mint text-space">

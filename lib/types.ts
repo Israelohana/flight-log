@@ -61,5 +61,64 @@ export type FlightData = {
   entries: LogEntry[];
   goals: Goal[];
   debriefs: Debrief[];
+  flagship: Flagship;
   courseWeek: number;
+};
+
+/* ───────── Flagship project (RIDY) ───────── */
+
+export type Project = {
+  name: string;
+  tagline: string;
+  vision: string;
+  problem: string;
+  hmw: string;
+  audience: string;
+  status: string;
+  tone: StatusTone;
+  stack: string;
+  goal: string;
+  northStar: string;
+  validation: string;
+  updatedAt: string;
+  /** keys in the sheet that the page doesn't know yet, shown as-is */
+  extras: Extra[];
+};
+
+export type Priority = "high" | "medium" | "low" | "none";
+
+export type RoadmapItem = {
+  id: string;
+  row: number;
+  stage: string;
+  status: string;
+  tone: StatusTone;
+  course: string;
+  note: string;
+  priority: string;
+  priorityLevel: Priority;
+  extras: Extra[];
+};
+
+/** Who a decision came from, read from its source cell. */
+export type Origin = "user" | "ai" | "course";
+
+export type Decision = {
+  id: string;
+  row: number;
+  date: string;
+  type: string;
+  title: string;
+  content: string;
+  source: string;
+  origins: Origin[];
+  extras: Extra[];
+};
+
+export type Flagship = {
+  project: Project | null;
+  roadmap: RoadmapItem[];
+  decisions: Decision[];
+  /** which of the three tabs were found in the sheet */
+  found: { flagship: boolean; roadmap: boolean; decisions: boolean };
 };
