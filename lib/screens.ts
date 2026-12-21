@@ -5,6 +5,9 @@ export type Screen = { src: string; title: string };
 /** Names for the screens we have; a new file without a name here gets one from its file name. */
 const TITLES: Record<string, string> = {
   home: "מסך הבית",
+  communities: "קבוצות",
+  rides: "רכיבות",
+  trails: "מסלולים",
   routes: "מסלולים",
   "trail-detail": "פרטי מסלול",
   "create-ride": "יצירת רכיבה",

@@ -109,7 +109,7 @@ export default async function FlagshipPage() {
   const metricsStage = roadmap.find((r) => /metric|מדידה|מדד/i.test(`${r.stage} ${r.course}`));
   const problem = project?.problem.replace(/^השערה\s*:\s*/, "") ?? "";
   const heroFront = screens[0];
-  const heroBack = screens.find((s) => /פרטי מסלול/.test(s.title)) ?? screens[1];
+  const heroBack = screens.find((s) => /קבוצות/.test(s.title)) ?? screens[1];
 
   return (
     <div className="space-y-16 pb-4 sm:space-y-20">

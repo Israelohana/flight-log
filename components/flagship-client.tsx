@@ -75,7 +75,7 @@ export function ProductGallery({ screens }: { screens: GalleryScreen[] }) {
 
   return (
     <>
-      <ul className="-mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6 lg:mx-0 lg:grid lg:grid-cols-6 lg:gap-5 lg:overflow-visible lg:px-0">
+      <ul className={cn("-mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6 lg:mx-0 lg:grid lg:gap-5 lg:overflow-visible lg:px-0", screens.length <= 4 ? "lg:grid-cols-4 lg:gap-10 lg:px-16" : "lg:grid-cols-6")}>
         {screens.map((s, i) => (
           <li key={s.src} className="w-[38%] shrink-0 snap-start sm:w-[24%] lg:w-auto">
             <button type="button" onClick={() => setIndex(i)} className="group block w-full text-start" aria-label={`הגדלת המסך: ${s.title}`}>
