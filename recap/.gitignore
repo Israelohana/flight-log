@@ -1,0 +1,5 @@
+# Personal data, footage and renders never go into this public repo.
+members/
+models/
+.venv/
+__pycache__/
