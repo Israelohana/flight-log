@@ -3,9 +3,9 @@
   "media": {"footage": "footage.mp4", "audio": "soundtrack.wav"},
   "dataset": {"min_overlap": 0.5, "force_drop": [], "force_keep": []},
   "privacy": {"zone_radius_m": 800, "zone_jitter_m": 300, "zone_min_rides": 5, "trim_ends_m": 300},
-  "audio": {"start": 0.0, "duration": 14.5, "impact": null, "finale_seconds": 3.6, "sensitivity": 1.0},
+  "audio": {"start": 0.0, "duration": 12.5, "impact": null, "finale_seconds": 4.0, "sensitivity": 1.0, "min_strength": 0.4, "ramp": 0.6},
   "footage": {"start": 0.0, "speed": 1.0, "slow_motion": 0.35, "focus_x": 0.5},
   "matte": {"model": "isnet-medium.onnx", "temporal": 0.35},
-  "layout": {"levels": [14, 48, 110], "max_subject_overlap": 0.35, "year_top": 190, "counter_y": 1610},
-  "style": {"white": "#FFFFFF", "orange": "#FF5A00", "finale_scrim": 0.5}
+  "layout": {"max_subject_overlap": 0.35, "year_center_y": 670, "year_width": 840, "year_width_final": 1030},
+  "style": {"white": "#FFFFFF", "orange": "#FC4C02", "background": "#2B2E33"}
 }

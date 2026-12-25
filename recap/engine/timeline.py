@@ -1,22 +1,36 @@
 """Which routes appear on which sound, and where each one sits."""
+import cv2
 import numpy as np
-from scipy.optimize import linear_sum_assignment
+from scipy.signal import fftconvolve
 
 W, H = 1080, 1920
+Q = 4  # packing works on a grid of 4 px cells
+LAST_ROUTE = 1.15  # seconds between the last route and the impact
 
 
-def share_out(n, hits, impact, energy):
-    """Split n routes over the hits before the impact, weighted by loudness and local rhythm density."""
-    hits = [h for h in hits if h["t"] < impact - 0.3]
+def moments(cues):
+    """Flash and collapse, hung on the hits just before the impact."""
+    hit = cues["impact"]
+    near = [h for h in cues["hits"] if hit - 0.95 <= h["t"] <= hit - 0.5]
+    flash = max(near, key=lambda h: h["strength"])["t"] if near else hit - 0.7
+    return flash, max(flash + 0.15, hit - 0.45)
+
+
+def share_out(n, cues, cfg):
+    """Split n routes over the hits, weighted by loudness and local rhythm density."""
+    end = cues["impact"] - LAST_ROUTE
+    hits = [h for h in cues["hits"] if h["t"] <= end and h["strength"] >= cfg["min_strength"]]
     if not hits:
         raise SystemExit("No hits before the impact: check audio.start, audio.impact and audio.sensitivity")
     if len(hits) > n:
         hits = sorted(sorted(hits, key=lambda h: -h["strength"])[:n], key=lambda h: h["t"])
     t = np.array([h["t"] for h in hits])
     density = np.array([(np.abs(t - x) < 0.6).sum() for x in t], float)
+    energy = cues["energy"]
     level = np.interp(t, np.arange(len(energy["values"])) / energy["rate"], energy["values"])
-    progress = (t - t[0]) / max(1e-6, impact - t[0])
-    w = np.array([h["strength"] for h in hits]) * (density / density.max()) * (0.3 + level) * (0.12 + progress ** 1.6)
+    progress = (t - t[0]) / max(1e-6, end - t[0])
+    w = (np.array([h["strength"] for h in hits]) ** 2 * np.sqrt(density / density.max()) * (0.3 + level)
+         * (cfg["ramp"] + progress ** 1.6))
     share = w / w.sum() * (n - len(hits))
     count = 1 + np.floor(share).astype(int)
     for i in np.argsort(-(share % 1))[:n - count.sum()]:
@@ -24,69 +38,73 @@ def share_out(n, hits, impact, energy):
     return hits, count
 
 
-def slots(n, busy, blocked):
-    """Largest grid with n free cells, given the subject's average coverage and reserved boxes."""
-    integral = np.pad(busy.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
-    sy, sx = busy.shape[0] / H, busy.shape[1] / W
-    for cw in np.arange(360, 40, -2.0):
-        ch = cw * 1.22
-        cols, rows = int((W - 40) // cw), int((H - 80) // ch)
-        x0, y0 = (W - cols * cw) / 2, (H - rows * ch) / 2
-        free = []
-        for r in range(rows):
-            for c in range(cols):
-                x, y = x0 + c * cw, y0 + r * ch
-                if any(x < b[2] and x + cw > b[0] and y < b[3] and y + ch > b[1] for b in blocked):
-                    continue
-                a, b, p, q = int(y * sy), int((y + ch) * sy), int(x * sx), int((x + cw) * sx)
-                cover = (integral[b, q] - integral[a, q] - integral[b, p] + integral[a, p]) / max(1, (b - a) * (q - p))
-                free.append((cover, x + cw / 2, y + ch / 2))
-        good = [f for f in free if f[0] <= slots.limit]
-        if len(good) >= n:
-            return cw, np.array([g[1:] for g in good])
-    raise SystemExit("The subject fills too much of the frame for this many routes: raise layout.max_subject_overlap")
+def footprint(parts, size, label):
+    """Cells a route and its label need. Returns the mask and its origin relative to the route's centre."""
+    pts = [np.array(p) for p in parts]
+    pts = [(p - 50) * size / 100 for p in pts]
+    every = np.vstack(pts)
+    lo, hi = every.min(0), every.max(0)
+    lw, lh = label
+    lx, ly = (lo[0] + hi[0]) / 2, hi[1] + lh + 5
+    a = np.minimum(lo, [lx - lw / 2, ly - lh]) - 6
+    b = np.maximum(hi, [lx + lw / 2, ly]) + 6
+    m = np.zeros(np.ceil((b - a) / Q).astype(int)[::-1], np.uint8)
+    for p in pts:
+        cv2.polylines(m, [np.round((p - a) / Q - .5).astype(np.int32)], False, 1, 3)
+    x0, y0 = ((np.array([lx - lw / 2, ly - lh]) - a) / Q).astype(int)
+    m[y0 - 1:, max(0, x0 - 1):int((lx + lw / 2 - a[0]) / Q) + 2] = 1
+    return m.astype(np.float32), a, (lx, ly)
 
 
-def plan(routes, cues, cfg, busy, blocked):
-    n = len(routes)
-    slots.limit = cfg["layout"]["max_subject_overlap"]
-    hits, count = share_out(n, cues["hits"], cues["impact"], cues["energy"])
+def pack(routes, busy, widths, label_size):
+    """Real-shape packing: find the largest scale at which every route and label fits without touching."""
+    km = np.array([r["km"] for r in routes])
+    grow = np.clip((km / np.median(km)) ** 0.25, 0.82, 1.25)  # longer rides sit a little larger
+    order = np.argsort(-grow, kind="stable")
+
+    def attempt(size):
+        occ = busy.copy()
+        noise = np.random.default_rng(7).random(occ.shape)
+        out = [None] * len(routes)
+        for i in order:
+            m, a, label = footprint(routes[i]["parts"], size * grow[i], (widths[i], label_size * 0.75))
+            if m.shape[0] >= occ.shape[0] or m.shape[1] >= occ.shape[1]:
+                return None
+            kernel = m[::-1, ::-1]
+            hit = fftconvolve(occ, kernel, "valid")
+            ok = hit < 0.5
+            if not ok.any():
+                return None
+            # Snuggle up to what is already there, so gaps stay usable.
+            halo = cv2.blur(np.pad(occ, 6, constant_values=1), (11, 11))[6:-6, 6:-6]
+            snug = fftconvolve(halo, kernel, "valid") / m.sum() + 0.03 * noise[:ok.shape[0], :ok.shape[1]]
+            y, x = np.unravel_index(np.where(ok, snug, -1).argmax(), ok.shape)
+            occ[y:y + m.shape[0], x:x + m.shape[1]] = np.maximum(occ[y:y + m.shape[0], x:x + m.shape[1]], m)
+            centre = np.array([x, y]) * Q - a
+            out[i] = (*centre, size * grow[i], *label)
+        return np.array(out)
+
+    lo, hi, best = 40.0, 170.0, None
+    while hi - lo > 2:
+        mid = (lo + hi) / 2
+        got = attempt(mid)
+        if got is None:
+            hi = mid
+        else:
+            lo, best = mid, got
+    if best is None:
+        raise SystemExit("Not enough free space for the routes: raise layout.max_subject_overlap")
+    print(f"routes packed at about {lo:.0f} px")
+    return best
+
+
+def plan(routes, cues, cfg, coverage, blocked, widths, label_size):
+    limit = cfg["layout"]["max_subject_overlap"]
+    busy = (cv2.resize(coverage.astype(np.float32), (W // Q, H // Q)) > limit).astype(np.float32)
+    for x0, y0, x1, y1 in blocked:
+        busy[max(0, int(y0 // Q)):int(y1 // Q) + 1, max(0, int(x0 // Q)):int(x1 // Q) + 1] = 1
+    busy[:6], busy[-6:], busy[:, :3], busy[:, -3:] = 1, 1, 1, 1
+    hits, count = share_out(len(routes), cues, cfg["audio"])
     born = np.repeat([h["t"] for h in hits], count)
     power = np.repeat([h["strength"] for h in hits], count)
-    levels = [c for c in cfg["layout"]["levels"] if c < n] + [n]
-
-    # A level ends with the last hit that fits; prefer a musical transition shortly before that.
-    total, starts = np.cumsum(count), [0.0]
-    for cap in levels[:-1]:
-        i = int(np.searchsorted(total, cap, side="right"))
-        full = hits[min(i, len(hits) - 1)]["t"]
-        near = [x for x in cues["transitions"] if full - 0.7 <= x <= full and x > starts[-1]]
-        starts.append(max(near) if near else full)
-
-    rng = np.random.default_rng(cfg["year"])
-    homes = []
-    for li, cap in enumerate(levels):
-        cw, pos = slots(cap, busy, blocked)
-        end = starts[li + 1] if li + 1 < len(levels) else np.inf
-        here = np.flatnonzero(born < end - 1e-6)
-        place = np.full((n, 2), np.nan)
-        old = here[born[here] < starts[li] - 1e-6] if homes else here[:0]
-        free = np.ones(len(pos), bool)
-        if len(old):  # settled routes take the nearest new slot, so the wall tightens instead of shuffling
-            d = np.linalg.norm(homes[-1]["pos"][old][:, None] - pos[None], axis=2)
-            a, b = linear_sum_assignment(d)
-            place[old[a]] = pos[b]
-            free[b] = False
-        new = np.setdiff1d(here, old)
-        # Spread evenly: each newcomer takes the free slot farthest from recent ones.
-        recent = []
-        for i in new:
-            idx = np.flatnonzero(free)
-            score = rng.random(len(idx)) * 0.35
-            for q in recent[-6:]:
-                score += np.minimum(np.linalg.norm(pos[idx] - q, axis=1) / 900, 0.6)
-            j = idx[score.argmax()]
-            place[i], free[j] = pos[j], False
-            recent.append(pos[j])
-        homes.append({"start": starts[li], "cell": cw, "pos": place})
-    return born, power, homes
+    return born, power, pack(routes, busy, widths, label_size)

@@ -18,7 +18,7 @@ def window_wav(member):
     a = member.cfg["audio"]
     out = member.build / "audio.wav"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(member.media_file("audio")), "-ss", str(a["start"]),
-                    "-t", str(a["duration"]), "-ac", "2", "-ar", str(SR), str(out)], check=True)
+                    "-t", str(a["duration"]), "-af", f"afade=t=out:st={a['duration'] - 0.12}:d=0.12", "-ac", "2", "-ar", str(SR), str(out)], check=True)
     return out
 
 

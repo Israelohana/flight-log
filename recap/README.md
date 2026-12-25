@@ -44,4 +44,9 @@ Rerun `audio` after changing the audio window or impact, then `matte` if the foo
 - **Privacy:** places where 5+ rides start or end become exclusion zones with a hidden random offset, and every ride loses
   its first and last 300 m. Exports hold only shape, distance and month. A ride that never leaves a zone is counted but not
   drawn. A distinctive shape could still be matched to a map by someone who knows the area.
-- **Sync:** routes appear only on detected sounds; louder and denser passages bring more routes. There is no fixed interval.
+- **Sync:** routes start drawing only on detected sounds; louder hits bring more routes. There is no fixed interval.
+- **Choreography:** the year fills from white to orange with the outdoor distance; all routes flash on the strong hit before
+  the impact, collapse into the year on it, and the totals (indoor included) land on the hits that follow.
+  Set `audio.impact` by ear when the automatic pick is not the moment you want.
+- **Layout:** routes are packed by their real shapes around the year and the rider, longer rides slightly larger.
+- **No footage yet?** Set `media.footage` to `null` for a neutral background and skip `matte`.

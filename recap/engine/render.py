@@ -1,6 +1,9 @@
 """Frame-by-frame compositor. Layers, back to front:
 
-footage > year > routes > rider cut-out > counter and closing statistics
+footage > year > routes > rider cut-out > counter and statistics
+
+Choreography: routes draw themselves on with the hits while the year fills from white to orange;
+every route flashes, then all collapse into the year on the impact; the totals land around the rider.
 """
 import math
 import subprocess
@@ -11,19 +14,44 @@ import skia
 
 from .draw import font, hex_color, label_font, new_canvas, paint, route_path, text
 from .footage import FPS, H, W, flow, read_clip, source_times, warp
-from .timeline import plan
+from .timeline import moments, plan
 
-CONVERGE = 0.6  # seconds the routes need to reach the year
+DRAW = 0.32  # seconds a route takes to draw itself
+LABEL = 22
 
 
-def pop(t):
-    """Damped spring: visible on the hit itself, about 12% overshoot, settled within 0.4 s."""
-    return 0.0 if t < 0 else 1 - 0.72 * math.exp(-11 * t) * math.cos(20 * t)
+def spring(t, stiff=11, wobble=20):
+    """0 to 1 with a light overshoot, settled within about 0.4 s."""
+    return 0.0 if t < 0 else 1 - math.exp(-stiff * t) * math.cos(wobble * t)
 
 
 def ease(x):
     x = min(1.0, max(0.0, x))
     return x * x * (3 - 2 * x)
+
+
+def mix(a, b, k):
+    k = min(1.0, max(0.0, k))
+    return skia.Color(*(round(f(a) + (f(b) - f(a)) * k) for f in (skia.ColorGetR, skia.ColorGetG, skia.ColorGetB)))
+
+
+class Backdrop:
+    """Neutral stand-in while there is no footage (media.footage = null)."""
+
+    def __init__(self, cfg):
+        c = hex_color(cfg["style"]["background"])
+        rgb = np.array([skia.ColorGetR(c), skia.ColorGetG(c), skia.ColorGetB(c)], np.float32)
+        y, x = np.mgrid[0:H, 0:W].astype(np.float32)
+        light = 1.25 - 0.75 * np.hypot((x - W / 2) / W, (y - H * 0.4) / H)
+        grain = np.random.default_rng(0).normal(0, 1.2, (H, W, 1))  # hides banding
+        self.still = np.clip(rgb * light[..., None] + grain, 0, 255).astype(np.uint8)
+        self.matte = np.zeros((H, W), np.uint8)
+
+    def at(self, t):
+        return self.still, self.matte
+
+    def busy(self, until):
+        return np.zeros((192, 108))
 
 
 class Clip:
@@ -68,175 +96,193 @@ class Clip:
 
 class Scene:
     def __init__(self, member, clip):
-        self.cfg, self.cues = member.cfg, member.load("cues.json")
+        self.cfg, self.cues, self.clip = member.cfg, member.load("cues.json"), clip
         data, self.totals = member.load("routes.json"), member.load("dataset.json")["totals"]
-        self.routes = data["routes"]
-        # Chronological order: the first beat is January, the last one before the impact is today.
-        self.paths = [route_path(r["parts"]) for r in self.routes]
+        self.routes = data["routes"]  # chronological: the first hit is January
         self.km = np.cumsum([r["km"] for r in self.routes])
         self.km[-1] += data["hidden_km"]
         self.white, self.orange = (hex_color(self.cfg["style"][k]) for k in ("white", "orange"))
-        self.impact, self.clip = self.cues["impact"], clip
-        y = self.cfg["layout"]["counter_y"]
-        self.born, self.power, self.levels = plan(self.routes, self.cues, self.cfg, clip.busy(self.impact),
-                                                  [(0, y - 175, 640, y + 65)])
-        self.year = str(self.cfg["year"])
-        f = font(100)
-        b = skia.Rect()
-        f.measureText(self.year, bounds=b)
-        self.year_font = font(100 * (W - 50) / b.width())
-        self.year_font.measureText(self.year, bounds=b)
-        self.year_box = b
-        self.year_base = self.cfg["layout"]["year_top"] + b.height()
+        self.impact = self.cues["impact"]
+        self.flash, self.collapse = moments(self.cues)
+
+        lay, self.year = self.cfg["layout"], str(self.cfg["year"])
+        self.box = skia.Rect()
+        font(100).measureText(self.year, bounds=self.box)
+        self.year_font = font(100 * lay["year_width"] / self.box.width())
+        self.year_font.measureText(self.year, bounds=self.box)
+        self.cy, self.grow = lay["year_center_y"], lay["year_width_final"] / lay["year_width"]
+        yw, yh = self.box.width(), self.box.height()
+
+        self.labels = [f"{r['km']:.1f} km" for r in self.routes]
+        f = label_font(LABEL)
+        blocked = [((W - yw) / 2 - 14, self.cy - yh / 2 - 20, (W + yw) / 2 + 14, self.cy + yh / 2 + 16),
+                   (W / 2 - 260, self.cy - yh / 2 - 175, W / 2 + 260, self.cy - yh / 2)]
+        self.born, self.power, self.spots = plan(self.routes, self.cues, self.cfg, clip.busy(self.impact), blocked,
+                                                 [f.measureText(s) for s in self.labels], LABEL)
+        self.paths = [route_path(r["parts"]) for r in self.routes]
+        self.tracks = []
+        for r in self.routes:  # distance along each drawing, to steer the bright tip
+            xy = np.vstack([np.array(p) - 50 for p in r["parts"]])
+            step = np.hypot(*np.diff(xy, axis=0).T)
+            step[np.cumsum([len(p) for p in r["parts"]])[:-1] - 1] = 0
+            d = np.r_[0, np.cumsum(step)]
+            self.tracks.append((d / d[-1], xy))
         self.targets = self.glyph_points(len(self.routes))
-        later = [h["t"] for h in self.cues["hits"] if h["t"] > self.impact + CONVERGE and h["strength"] > 0.2]
-        self.reveal = []
-        for i in range(4):  # each closing line lands on a hit when there is one near its turn
-            want = self.impact + CONVERGE + 0.15 + 0.38 * i
-            near = [t for t in later if abs(t - want) < 0.19 and t not in self.reveal]
-            self.reveal.append(min(near, key=lambda t: abs(t - want)) if near else want)
+
+        # Closing lines wait for the hit nearest their turn; the strongest one wins.
+        later = [h for h in self.cues["hits"] if h["t"] > self.impact + 0.2 and h["strength"] >= 0.35]
+
+        def turn(want, reach=0.22):
+            near = [h for h in later if abs(h["t"] - want) < reach]
+            return max(near, key=lambda h: h["strength"])["t"] if near else want
+        self.reveal = [turn(self.impact + d) for d in (0.32, 0.80, 1.30)]
+        self.recap = turn(self.cues["duration"] - 1.15)
 
     def glyph_points(self, n):
         a, c = new_canvas(W, H)
-        text(c, self.year, W / 2 - self.year_box.centerX() + self.year_font.measureText(self.year) / 2,
-             self.year_base, self.year_font, paint(skia.ColorWHITE), "center")
+        self.year_text(c, paint(skia.ColorWHITE))
         ys, xs = np.nonzero(a[::6, ::6, 3] > 128)
         pts = np.column_stack([xs, ys]) * 6.0
         return pts[np.random.default_rng(1).choice(len(pts), n, replace=len(pts) < n)]
 
+    def year_text(self, c, p):
+        c.drawString(self.year, W / 2 - self.box.centerX(), self.cy - self.box.centerY(), self.year_font, p)
+
+    def value(self, t):
+        """Outdoor km on screen; each route adds its distance while it draws."""
+        n = np.flatnonzero(self.born <= t)
+        if not len(n):
+            return 0.0
+        done = np.clip((t - self.born[n]) / 0.2, 0, 1)
+        return float((np.diff(np.r_[0, self.km])[n] * done).sum())
+
     def draw_year(self, c, t):
-        first = self.born[0]
-        since = t - self.impact - CONVERGE * 0.8
-        s = 1.25 - 0.25 * pop(t - first) if t >= first else 0
-        if not s:
-            return
-        s += 0.07 * math.exp(-5 * since) * math.cos(9 * since) if since > 0 else 0
-        flash = math.exp(-3.5 * since) if since > 0 else 0
+        since = t - self.impact
+        s = 1 + (self.grow - 1) * spring(since, 9, 15)
+        beat = max((self.power[i] * math.exp(-14 * (t - self.born[i])) for i in np.flatnonzero(self.born <= t)[-8:]),
+                   default=0)
+        s += 0.008 * beat
         c.save()
-        cy = self.year_base - self.year_box.height() / 2
-        c.translate(W / 2, cy)
+        c.translate(W / 2, self.cy)
         c.scale(s, s)
-        c.translate(-W / 2, -cy)
-        x = W / 2 - self.year_box.centerX()
-        c.drawString(self.year, x, self.year_base, self.year_font, paint(self.orange, min(1, (t - first) * 15 + .3)))
-        if flash > 0.02:
-            c.drawString(self.year, x, self.year_base, self.year_font, paint(self.white, flash))
+        c.translate(-W / 2, -self.cy)
+        heat = math.exp(-5 * since) if since >= 0 else ease((t - self.impact + 0.12) / 0.12)
+        if heat > 0.02:  # bloom on the impact
+            glow = paint(self.orange, 0.9 * heat)
+            glow.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle, 38))
+            self.year_text(c, glow)
+        self.year_text(c, paint(self.white))
+        level = self.value(t) / self.km[-1]
+        if level > 0:
+            top, bottom = self.cy - self.box.height() / 2, self.cy + self.box.height() / 2
+            calm = math.sin(math.pi * min(1, level)) ** 0.5 if level < 1 else 0
+            surface = bottom - (bottom - top) * level
+            points = [skia.Point(0, bottom + 40)]
+            for x in range(0, W + 1, 12):
+                wave = 9 * math.sin(x / 150 + 4.2 * t) + 5 * math.sin(x / 67 - 5.5 * t)
+                points.append(skia.Point(x, surface + calm * wave * (1 + beat) - (3 if level >= 1 else 0)))
+            points.append(skia.Point(W, bottom + 40))
+            c.save()
+            c.clipPath(skia.Path.Polygon(points, True), skia.ClipOp.kIntersect, True)
+            self.year_text(c, paint(mix(self.orange, skia.Color(255, 190, 120), heat * 0.8)))
+            c.restore()
         c.restore()
 
-    def place(self, i, t):
-        """Slot and cell size; routes spring to a tighter wall when a new level starts."""
-        pos = size = None
-        for lv in self.levels:
-            if t < lv["start"]:
-                break
-            if np.isnan(lv["pos"][i][0]):
-                continue
-            if pos is None:
-                pos, size = lv["pos"][i], lv["cell"]
-            else:
-                k = 1 - math.exp(-9 * (t - lv["start"])) * math.cos(6 * (t - lv["start"]))
-                pos, size = pos + (lv["pos"][i] - pos) * k, size + (lv["cell"] - size) * k
-        return pos, size
-
     def draw_routes(self, c, t):
+        lit = math.exp(-6 * (t - self.flash)) if t >= self.flash else 0
+        k = max(0.0, min(1.0, (t - self.collapse) / (self.impact - self.collapse))) ** 2.2
+        gone = max(0.0, 1 - max(0.0, t - self.collapse + 0.1) * 7)
+        f = label_font(LABEL)
         for i, path in enumerate(self.paths):
             age = t - self.born[i]
             if age < 0:
                 break
-            (x, y), cell = self.place(i, t)
-            s, fade = pop(age), 1.0
-            hot = math.exp(-7 * age)
-            if t > self.impact:
-                k = min(1, max(0, (t - self.impact - 0.12 * (i * 37 % 100) / 100) / (CONVERGE - 0.12)))
-                if k >= 1:
-                    continue
-                k = k ** 2.4
-                tx, ty = self.targets[i]
-                bend = math.sin(math.pi * k) * 60 * (1 if i % 2 else -1)
-                x, y = x + (tx - x) * k + bend, y + (ty - y) * k
-                s, fade = s * (1 - 0.7 * k), 1 - k ** 6
-            art = cell * 0.74 * s
+            x, y, size, lx, ly = self.spots[i]
+            drawn = 1 - (1 - min(1, (age + 1 / FPS) / DRAW)) ** 1.6
+            s = 0.72 + 0.28 * spring(age, 12, 19)
+            s *= 1 + 0.05 * lit
+            px, py = x + (self.targets[i][0] - x) * k, y + (self.targets[i][1] - y) * k
+            u = size / 100 * s * (1 - 0.72 * k)
+            hot = math.exp(-6 * age)
             c.save()
-            c.translate(x, y - cell * 0.12)
-            c.scale(art / 100, art / 100)
-            width = (max(2.8, cell * 0.022) * (1 + 1.1 * hot * self.power[i])) / max(art / 100, 0.05)
-            c.drawPath(path, paint(skia.ColorBLACK, 0.28 * fade, width * 2.1))
-            c.drawPath(path, paint(self.white, fade, width))
+            c.translate(px, py)
+            c.scale(u, u)
+            for color, alpha, w in ((skia.ColorBLACK, 0.25, 8.5), (mix(self.orange, self.white, 0.85 * lit), 1, 4)):
+                p = paint(color, alpha * (1 - k ** 5), w * (1 + 0.5 * hot * self.power[i] + 0.25 * lit) / max(u, 0.2))
+                if drawn < 1:
+                    p.setPathEffect(skia.TrimPathEffect.Make(0, drawn))
+                c.drawPath(path, p)
+            tip = 1 - ease((age - DRAW) / 0.12)
+            if tip > 0:
+                d, xy = self.tracks[i]
+                c.drawCircle(float(np.interp(drawn, d, xy[:, 0])), float(np.interp(drawn, d, xy[:, 1])), 6.5 / u,
+                             paint(self.white, tip))
             c.restore()
-            label = max(0, fade - max(0, t - self.impact) * 5) * min(1, age * 12 + .2)
-            if label > 0:
-                f = label_font(max(17, cell * 0.17))
-                yy = y + cell * 0.12 + cell * 0.41
-                shade = paint(skia.ColorBLACK, 0.45 * label, max(2, cell * 0.022))
-                for p in (shade, paint(self.white, label)):
-                    text(c, f"{self.routes[i]['km']:.1f} KM", x, yy, f, p, "center")
+            alpha = ease((age - 0.12) / 0.16) * gone
+            if alpha > 0:
+                for p in (paint(skia.ColorBLACK, 0.4 * alpha, 4), paint(self.white, alpha)):
+                    text(c, self.labels[i], x + lx, y + ly, f, p, "center")
 
     def draw_counter(self, c, t):
-        alpha = 1 - ease((t - self.impact) / 0.25)
-        if t < self.born[0] or alpha <= 0:
-            return
-        # Runs up to each new total in three frames, so the digits move with the hit.
-        value = 0.0
-        for i in np.flatnonzero(self.born <= t):
-            step = self.km[i] - (self.km[i - 1] if i else 0)
-            value += step * min(1, (t - self.born[i]) * FPS / 3 + 0.34)
-        recent = max((self.power[i] * math.exp(-12 * (t - self.born[i])) for i in np.flatnonzero(self.born <= t)[-12:]),
-                     default=0)
-        y = self.cfg["layout"]["counter_y"]
-        s = 1 + 0.06 * recent
-        c.save()
-        c.translate(60, y)
-        c.scale(s, s)
-        w = text(c, f"{round(value):,}", 0, 0, font(150), paint(self.white, alpha))
-        text(c, "KM", w + 18, 0, font(64), paint(self.orange, alpha))
-        c.restore()
+        o, a = self.totals["outdoor"]["km"], self.totals["all"]["km"]
+        k = ease((t - self.reveal[0]) / 0.7)
+        km = self.value(t) + (a - o) * k
+        since = t - self.impact
+        s = 1 + (self.grow - 1) * spring(since, 9, 15)
+        base = self.cy - self.box.height() / 2 * s - 34
+        f, g = font(118 * s), font(62 * s)
+        number = f"{round(km):,}"
+        w, u = f.measureText(number), g.measureText("KM")
+        x = (W - w - u - 14) / 2
+        text(c, number, x, base, f, paint(self.white))
+        text(c, "KM", x + w + 14, base, g, paint(self.white))
+        show = ease((t - self.reveal[0]) / 0.2) * (1 - ease((t - self.recap + 0.2) / 0.2))
+        if show > 0:
+            text(c, f"{round(o):,} OUTDOOR  +  {round(a) - round(o):,} INDOOR", W / 2, base - 128 * s, label_font(42),
+                 paint(self.white, show), "center")
 
-    def draw_finale(self, c, t):
-        if t < self.reveal[0]:
-            return
-        a, o, ind = self.totals["all"], self.totals["outdoor"], self.totals["indoor"]
-        k = ease((t - self.reveal[1]) / 0.7)
-        km = o["km"] + ind["km"] * k
+    def draw_stats(self, c, t):
+        a = self.totals["all"]
         minutes = round(a["moving_s"] / 60)
-        rows = [(f"{a['rides']}", "RIDES"), (f"{round(km):,}", "KM"),
-                (f"{minutes // 60}H {minutes % 60:02}M", ""), (f"{round(a['elevation_m']):,}", "M ELEVATION")]
-        y = 1090
-        for i, (big, unit) in enumerate(rows):
-            age = t - self.reveal[i]
-            size = 170
-            y += size * 0.98
-            if age >= 0:
-                c.save()
-                c.clipRect(skia.Rect.MakeLTRB(0, y - size * 1.02, W, y + 12))
-                dy = size * math.exp(-13 * age)
-                w = text(c, big, 60, y + dy, font(size * 0.86), paint(self.white))
-                text(c, unit, 60 + w + 20, y + dy, font(size * 0.4), paint(self.orange))
-                if i == 1 and age > 0.2:
-                    note = min(1, (age - 0.2) * 5)
-                    f = label_font(34)
-                    x = 60 + w + 118
-                    text(c, f"{round(o['km']):,} OUTDOOR", x, y - 44, f, paint(self.white, note))
-                    text(c, f"+ {round(a['km']) - round(o['km']):,} INDOOR", x, y - 4, f, paint(self.white, note))
-                c.restore()
+        items = [(f"{a['rides']}", "RIDES", 245, 1090), (f"{round(a['elevation_m']):,}", "M ELEVATION", W - 245, 1090),
+                 (f"{minutes // 60}H {minutes % 60:02}M", "MOVING TIME", 245, 1320)]
+        leave = 1 - ease((t - self.recap + 0.2) / 0.2)
+        for (big, unit, x, y), at in zip(items, self.reveal):
+            age = t - at
+            if age < 0 or leave <= 0:
+                continue
+            c.save()
+            c.translate(x, y)
+            s = 0.8 + 0.2 * spring(age, 12, 17)
+            c.scale(s, s)
+            alpha = min(1, (age * FPS + 1) / 3) * leave
+            fit = min(1, 370 / font(112).measureText(big))
+            text(c, big, 0, 0, font(112 * fit), paint(self.white, alpha), "center")
+            text(c, unit, 0, 62, font(46), paint(self.orange, alpha), "center")
+            c.restore()
+        if t >= self.recap:
+            words = [f"{a['rides']} rides", f"{minutes // 60}h {minutes % 60:02}m", f"{round(a['elevation_m']):,} m elevation"]
+            f, gap = label_font(50), 46
+            x = (W - sum(f.measureText(s) for s in words) - 2 * gap) / 2
+            y, alpha = self.cy - self.box.height() / 2 * self.grow - 196, ease((t - self.recap) / 0.15)
+            for i, s in enumerate(words):
+                if i:
+                    c.drawCircle(x - gap / 2, y - 16, 7, paint(self.orange, alpha))
+                x += text(c, s, x, y, f, paint(self.white, alpha)) + gap
 
     def frame(self, t, src, watermark=None):
         rgb, matte = self.clip.at(src)
         back, c = new_canvas(W, H)
         self.draw_year(c, t)
-        if t < self.impact + CONVERGE:
+        if t < self.impact:
             self.draw_routes(c, t)
-        img = rgb.astype(np.float32)
         hold = 1 - matte[..., None].astype(np.float32) / 255
-        img = img * (1 - back[..., 3:] / 255 * hold) + back[..., :3] * hold
-        dark = self.cfg["style"]["finale_scrim"] * ease((t - self.impact - 0.3) / 0.7)
-        if dark > 0:  # keeps the closing numbers readable on bright footage; set to 0 to disable
-            ramp = np.clip((np.arange(H) - 900) / 500, 0, 1)[:, None, None]
-            img *= 1 - dark * ramp
+        img = rgb * (1 - back[..., 3:] / 255 * hold) + back[..., :3] * hold
         front, c = new_canvas(W, H)
         self.draw_counter(c, t)
-        self.draw_finale(c, t)
+        self.draw_stats(c, t)
         if watermark:
-            text(c, watermark, W / 2, 110, label_font(40), paint(self.white, 0.8), "center")
+            text(c, watermark, W / 2, 60, label_font(34), paint(self.white, 0.7), "center")
         img = img * (1 - front[..., 3:] / 255) + front[..., :3]
         return np.clip(img + 0.5, 0, 255).astype(np.uint8)
 
@@ -244,7 +290,7 @@ class Scene:
 def run(member, stills=None, watermark=None):
     cues = member.load("cues.json")
     src = source_times(member.cfg, cues["duration"], cues["impact"])
-    scene = Scene(member, Clip(member, src[-1] + 1 / FPS))
+    scene = Scene(member, Clip(member, src[-1] + 1 / FPS) if member.cfg["media"]["footage"] else Backdrop(member.cfg))
     if stills:
         for s in stills.split(","):
             i = min(len(src) - 1, round(float(s) * FPS))
